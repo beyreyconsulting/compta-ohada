@@ -30,15 +30,15 @@ from .erreurs import (CompteInconnu, CompteNonImputable, DejaContrepassee,
 from .etats import EtatsMixin
 from .etats_financiers import EtatsFinanciersMixin
 from .exports import ExportsMixin
-from .evenements import (Achat, BulletinPaie, ChargePatronale, EvenementsMixin,
-                         LigneMontant, Reglement, Retenue, Vente)
+from .evenements import (Achat, AvoirClient, BulletinPaie, ChargePatronale,
+                         EvenementsMixin, LigneMontant, Reglement, Retenue, Vente)
 from .modeles import (Compte, Cours, Ecriture, Immobilisation, Section, Exercice, Journal, Lettrage,
                       LigneEcriture, LigneLettrage, Parametre, Taxe)
 from .noyau import Ligne, Noyau
 from .socle import Base, Montant, SyncMixin, metadata
 from .synchro import TABLES_SYNC, valider_ligne_entrante
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 
 class Comptabilite(EvenementsMixin, DevisesMixin, ImmobilisationsMixin,
@@ -61,7 +61,8 @@ def creer_schema(engine) -> None:
 __all__ = [
     "Comptabilite", "creer_schema", "metadata", "Base", "Montant", "SyncMixin",
     "Cours", "Immobilisation", "Section", "eligible_smt",
-    "Ligne", "Vente", "Achat", "LigneMontant", "Reglement", "BulletinPaie",
+    "Ligne", "Vente", "AvoirClient", "Achat", "LigneMontant", "Reglement",
+    "BulletinPaie",
     "Retenue", "ChargePatronale",
     "Compte", "Ecriture", "Exercice", "Journal", "Lettrage", "LigneEcriture",
     "LigneLettrage", "Parametre", "Taxe", "TABLES_SYNC", "valider_ligne_entrante",

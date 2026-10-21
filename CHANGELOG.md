@@ -1,5 +1,14 @@
 # Journal des versions
 
+## 0.3.0 — 2026-10-21
+
+- `comptabiliser_avoir_client(AvoirClient)` : avoir sur vente — retour
+  (ventes de marchandises au débit) ou remise après coup (7019), TVA
+  collectée contre-passée, client crédité ; remboursements en trésorerie
+  rattachés à la vente. Idempotent et contre-passable.
+- Le lettrage d'une vente considère ses acomptes, avoirs et remboursements
+  (`TYPES_DOCUMENT_VENTE`) : un ticket soldé en partie par avoir est lettré.
+
 ## 0.2.0 — 2026-10-13
 
 - **Devises** : factures et règlements en devise, cours par date (parité EUR

@@ -31,7 +31,7 @@ Schémas d'écritures (comptes par défaut, modifiables par paramètre) :
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -100,6 +100,36 @@ class Vente:
     # au ``cours`` (par défaut, le cours connu à la date de la facture).
     devise: str | None = None
     cours: Any = None
+
+
+@dataclass(frozen=True)
+class AvoirClient:
+    """Avoir sur vente : marchandise RETOURNÉE (ventes 701x au débit) ou
+    REMISE accordée après coup (7019). Le client est crédité du TTC ; la part
+    remboursée passe en ``remboursements`` (trésorerie au crédit), le reste
+    vient en déduction de sa dette sur la vente ``vente_source_id``."""
+
+    source_id: str
+    date: date
+    lignes: list[LigneMontant]
+    nature: str = "retour"
+    vente_source_id: str | None = None
+    tiers_ref: str | None = None
+    tiers_nom: str | None = None
+    reference: str | None = None
+    libelle: str | None = None
+    prix_ttc: bool = True
+    remboursements: list[Reglement] = field(default_factory=list)
+
+
+NATURES_AVOIR = ("retour", "remise")
+
+# Pièces qui composent le compte d'une vente : la facture, ses règlements,
+# ses acomptes imputés, ses avoirs et leurs remboursements. Le lettrage d'une
+# vente les considère toutes, sinon un ticket soldé en partie par avoir ne
+# serait jamais lettré.
+TYPES_DOCUMENT_VENTE = ("vente", "vente.reglement", "vente.acompte", "avoir",
+                        "avoir.reglement")
 
 
 @dataclass(frozen=True)
@@ -345,7 +375,7 @@ class EvenementsMixin:
                 libelle=libelle, reference=vente.reference,
                 plafond=total if devise else facture["total"], devise=devise)
             code = self._lettrer_document(s, compte_client, tiers_ref, source_id,
-                                          ("vente", "vente.reglement"))
+                                          TYPES_DOCUMENT_VENTE)
             return {"facture": facture, "reglements": reglements, "lettrage": code}
 
         return self._executer_avec_reprise_numerotation(_t, session)
@@ -475,12 +505,75 @@ class EvenementsMixin:
             code = None
             if vente_source_id:
                 code = self._lettrer_document(s, compte_client, tiers_ref,
-                                              vente_source_id,
-                                              ("vente", "vente.reglement"))
+                                              vente_source_id, TYPES_DOCUMENT_VENTE)
             if code is None:
                 # Créance reprise en à-nouveau, ou règlement global du compte.
                 code = self._lettrer_si_solde(s, compte_client, tiers_ref)
             return {"reglement": ecr, "lettrage": code}
+        return self._executer_avec_reprise_numerotation(_t, session)
+
+    def comptabiliser_avoir_client(self, avoir: AvoirClient, *,
+                                   session: Session | None = None) -> dict:
+        """Avoir client (journal des ventes) + remboursements (trésorerie).
+
+        Retour : ventes de marchandises au débit ; remise : 7019 au débit ;
+        TVA collectée contre-passée ; client crédité du TTC. Rattaché à la
+        vente d'origine (``vente_source_id``) pour le lettrage.
+
+        Renvoie ``{"avoir": écriture, "remboursements": [écritures],
+        "lettrage": code|None}``."""
+        source_id = _texte(avoir.source_id, champ="identifiant d'avoir", max_len=60)
+        if avoir.nature not in NATURES_AVOIR:
+            raise EcritureInvalide(f"Nature d'avoir inconnue : {avoir.nature!r} "
+                                   f"(attendu : {', '.join(NATURES_AVOIR)}).")
+        jour = _date(avoir.date)
+        tiers_ref = avoir.tiers_ref or CLIENTS_DIVERS[0]
+        tiers_nom = avoir.tiers_nom or (CLIENTS_DIVERS[1] if not avoir.tiers_ref else None)
+        document = avoir.vente_source_id or source_id
+
+        def _t(s: Session) -> dict:
+            compte_client = self._parametre(s, "compte_client")
+            compte_defaut = ("compte_vente_marchandises" if avoir.nature == "retour"
+                             else "compte_remise_accordee")
+            par_compte, taxes_v, total = self._lignes_document(
+                s, avoir.lignes, Taxe.VENTE, compte_defaut, avoir.prix_ttc)
+            libelle = avoir.libelle or (
+                f"Avoir {avoir.reference}" if avoir.reference else "Avoir client")
+            lignes = [Ligne(compte=compte_client, credit=total, libelle=libelle,
+                            tiers_ref=tiers_ref, tiers_nom=tiers_nom)]
+            for (compte, code, section), ht in sorted(
+                    par_compte.items(),
+                    key=lambda x: (x[0][0], x[0][1] or "", x[0][2] or "")):
+                if ht == ZERO:
+                    continue
+                lignes.append(Ligne(compte=compte, libelle=libelle, taxe_code=code,
+                                    section=section,
+                                    **self._sens(ht, au_credit=False)))
+            for tv in taxes_v:
+                if tv.tva == ZERO:
+                    continue
+                lignes.append(Ligne(compte=tv.compte, debit=tv.tva,
+                                    libelle=f"TVA {tv.taux} % — {libelle}",
+                                    taxe_code=tv.code, base_taxe=tv.base))
+            ecr = self._saisir(
+                self._parametre(s, "journal_ventes"), jour, libelle, lignes,
+                reference=avoir.reference, valider=True, source_type="avoir",
+                source_id=source_id, document_lie=document,
+                type_ecriture=Ecriture.NORMALE, session=s)
+            # Rattachés à la VENTE (lettrage du ticket), sous des identifiants
+            # propres à l'avoir : « vente#1 » est déjà celui du comptant.
+            propres = [replace(r, source_id=r.source_id or f"{source_id}#R{i}")
+                       for i, r in enumerate(avoir.remboursements, 1)]
+            remboursements = self._reglements(
+                s, propres, document_id=document, jour=jour,
+                compte_tiers=compte_client, tiers_ref=tiers_ref,
+                tiers_nom=tiers_nom, encaissement=False,
+                source_type="avoir.reglement", libelle=libelle,
+                reference=avoir.reference, plafond=ecr["total"])
+            code = self._lettrer_document(s, compte_client, tiers_ref, document,
+                                          TYPES_DOCUMENT_VENTE)
+            return {"avoir": ecr, "remboursements": remboursements, "lettrage": code}
+
         return self._executer_avec_reprise_numerotation(_t, session)
 
     # -- achats ---------------------------------------------------------

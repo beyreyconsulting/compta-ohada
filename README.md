@@ -57,8 +57,9 @@ Python ≥ 3.11, SQLAlchemy 2.0.
 ```python
 from datetime import date
 from sqlalchemy import create_engine
-from compta_ohada import (Comptabilite, creer_schema, Vente, Achat, LigneMontant,
-                          Reglement, BulletinPaie, Retenue, ChargePatronale)
+from compta_ohada import (Comptabilite, creer_schema, Vente, AvoirClient, Achat,
+                          LigneMontant, Reglement, BulletinPaie, Retenue,
+                          ChargePatronale)
 
 engine = create_engine("sqlite:///boutique.db")
 creer_schema(engine)                       # ou migrations Alembic (voir plus bas)
@@ -74,6 +75,15 @@ compta.comptabiliser_vente(Vente(
     reglements=[Reglement("11800", compte="5711")]))
 # => VT : D 4111 11 800 / C 7011 10 000 / C 4431 1 800
 #    CA : D 5711 11 800 / C 4111 11 800   (lettrées ensemble)
+
+# Retour de 2 articles sur ce ticket, remboursés en espèces (avoir client)
+compta.comptabiliser_avoir_client(AvoirClient(
+    source_id="avoir-uuid", date=date(2026, 3, 3), reference="AV-000007",
+    lignes=[LigneMontant("2360")], vente_source_id="vente-uuid",
+    remboursements=[Reglement("2360", compte="5711")]))
+# => VT : D 7011 2 000 / D 4431 360 / C 4111 2 360
+#    CA : D 4111 2 360 / C 5711 2 360    (lettrées avec la vente)
+# nature="remise" pour un rabais après coup (7019 au lieu de 7011).
 
 # Achat à crédit, prix HT, réglé plus tard par banque
 compta.comptabiliser_achat(Achat("achat-uuid", date(2026, 3, 1),
