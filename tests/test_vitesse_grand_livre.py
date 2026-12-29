@@ -205,7 +205,8 @@ def test_cause_3_la_contrepassation_se_cherche_par_son_index(base):
 
     etapes = _plans(base, _chercher)
     assert etapes == ["SEARCH compta_ecritures USING COVERING INDEX "
-                      "ix_compta_ecritures_contrepasse_id (contrepasse_id=?)"]
+                      "ix_compta_ecritures_contrepasse_id "
+                      "(contrepasse_id>? AND contrepasse_id<?)"]
 
 
 # ---------------------------------------------------------------------------

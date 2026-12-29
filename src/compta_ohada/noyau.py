@@ -933,12 +933,14 @@ class Noyau:
         # Presque toujours : aucune. L'index sur ``contrepasse_id`` y répond
         # seul, à condition de ne demander QUE cette colonne : un filtre sur
         # le tenant ou les tombstones fait relire tout le grand livre à SQLite.
-        if s.scalar(select(Ecriture.contrepasse_id).where(
-                Ecriture.contrepasse_id == ecriture_id).limit(1)
-                .execution_options(**INCLURE_SUPPRIMES)) is None:
+        # BETWEEN, jamais ``==`` : la colonne est presque toujours vide, et
+        # après un ANALYZE SQLite croit alors qu'une égalité rend toute la table.
+        contrepassee = Ecriture.contrepasse_id.between(ecriture_id, ecriture_id)
+        if s.scalar(select(Ecriture.contrepasse_id).where(contrepassee).limit(1)
+                    .execution_options(**INCLURE_SUPPRIMES)) is None:
             return False
-        return self.tenant_id in s.scalars(select(Ecriture.tenant_id).where(
-            Ecriture.contrepasse_id == ecriture_id)).all()
+        return self.tenant_id in s.scalars(
+            select(Ecriture.tenant_id).where(contrepassee)).all()
 
     def _ecritures_du_document(self, s: Session, document_id: str,
                                types: tuple[str, ...]) -> list[Ecriture]:
