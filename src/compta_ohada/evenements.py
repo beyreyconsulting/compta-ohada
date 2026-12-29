@@ -36,11 +36,11 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .erreurs import EcritureInvalide, ParametreInvalide
-from .modeles import Ecriture, LigneEcriture, LigneLettrage, Taxe
+from .modeles import Ecriture, LigneEcriture, Taxe
 from .noyau import Ligne, _date, _texte, valider_code_devise
 from .socle import ZERO, montant
 from .taxes import ventiler
@@ -253,24 +253,10 @@ class EvenementsMixin:
                           document_id: str, types: tuple[str, ...]) -> str | None:
         """Lettre les lignes ouvertes d'un document et de ses règlements si
         leur solde est nul (paiement complet)."""
-        lettrees = select(LigneLettrage.ligne_id).where(
-            LigneLettrage.tenant_id == self.tenant_id,
-            LigneLettrage.deleted_at.is_(None))
-        lignes = list(s.scalars(
-            select(LigneEcriture)
-            .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
-            .where(LigneEcriture.tenant_id == self.tenant_id,
-                   LigneEcriture.compte_numero == compte,
-                   (LigneEcriture.tiers_ref == tiers_ref) if tiers_ref is not None
-                   else LigneEcriture.tiers_ref.is_(None),
-                   Ecriture.statut == Ecriture.VALIDEE,
-                   Ecriture.type_ecriture != Ecriture.CONTREPASSATION,
-                   Ecriture.exercice_id.in_(self._exercices_ouverts(s)),
-                   or_(Ecriture.source_id == document_id,
-                       Ecriture.document_lie == document_id),
-                   Ecriture.source_type.in_(types),
-                   LigneEcriture.id.not_in(lettrees))))
-        lignes = [lg for lg in lignes if not self._est_contrepassee(s, lg.ecriture_id)]
+        lignes = [lg for lg, e in self._lignes_du_document(
+                      s, compte, tiers_ref, document_id, types)
+                  if e.type_ecriture != Ecriture.CONTREPASSATION
+                  and not self._est_contrepassee(s, e.id)]
         if len(lignes) >= 2 and sum((lg.solde for lg in lignes), ZERO) == ZERO:
             return self._lettrer(s, [lg.id for lg in lignes])
         return None
@@ -300,7 +286,9 @@ class EvenementsMixin:
         devise_doc = s.scalar(
             select(LigneEcriture.devise)
             .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
-            .where(LigneEcriture.tenant_id == self.tenant_id,
+            # Tenant filtré sur l'écriture SEULEMENT : le répéter sur la ligne
+            # fait partir SQLite de toutes les lignes du compte.
+            .where(Ecriture.tenant_id == self.tenant_id,
                    LigneEcriture.compte_numero == compte,
                    LigneEcriture.deleted_at.is_(None),
                    Ecriture.source_type == source_type,

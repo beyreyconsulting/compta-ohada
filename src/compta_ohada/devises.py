@@ -29,12 +29,11 @@ from __future__ import annotations
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .erreurs import ParametreInvalide
-from .modeles import (Compte, Cours, Ecriture, LigneEcriture, LigneLettrage,
-                      id_deterministe)
+from .modeles import (Compte, Cours, Ecriture, LigneEcriture, id_deterministe)
 from .noyau import (Ligne, _date, resume_ecriture,
                     valider_code_devise)
 from .socle import CENTIME, INCLURE_SUPPRIMES, ZERO, montant
@@ -160,27 +159,23 @@ class DevisesMixin:
                           ) -> tuple[Decimal, Decimal]:
         """(solde en monnaie de tenue, solde en devise) des lignes NON lettrées
         d'un tiers dans une devise, éventuellement limitées à un document."""
-        lettrees = select(LigneLettrage.ligne_id).where(
-            LigneLettrage.tenant_id == self.tenant_id,
-            LigneLettrage.deleted_at.is_(None))
-        req = (select(LigneEcriture)
-               .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
-               .where(LigneEcriture.tenant_id == self.tenant_id,
-                      LigneEcriture.deleted_at.is_(None),
-                      LigneEcriture.compte_numero == compte,
-                      LigneEcriture.devise == devise,
-                      Ecriture.statut == Ecriture.VALIDEE,
-                      Ecriture.exercice_id.in_(self._exercices_ouverts(s)),
-                      LigneEcriture.id.not_in(lettrees)))
-        req = req.where(LigneEcriture.tiers_ref == tiers_ref if tiers_ref is not None
-                        else LigneEcriture.tiers_ref.is_(None))
         if document_id is not None:
-            req = req.where(or_(Ecriture.source_id == document_id,
-                                Ecriture.document_lie == document_id))
-            if types:
-                req = req.where(Ecriture.source_type.in_(types))
+            lignes = [lg for lg, _ in self._lignes_du_document(
+                          s, compte, tiers_ref, document_id, types)
+                      if lg.devise == devise]
+        else:
+            lignes = s.scalars(
+                select(LigneEcriture)
+                .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
+                .where(LigneEcriture.tenant_id == self.tenant_id,
+                       LigneEcriture.deleted_at.is_(None),
+                       *self._du_tiers(compte, tiers_ref),
+                       LigneEcriture.devise == devise,
+                       Ecriture.statut == Ecriture.VALIDEE,
+                       Ecriture.exercice_id.in_(self._exercices_ouverts(s)),
+                       self._non_lettree()))
         x = d = ZERO
-        for lg in s.scalars(req):
+        for lg in lignes:
             x += lg.debit - lg.credit
             m = lg.montant_devise or ZERO
             d += m if lg.debit else -m
@@ -262,9 +257,6 @@ class DevisesMixin:
                 Compte.tenant_id == self.tenant_id, Compte.lettrable.is_(True))))
             comptes_devise = {c.numero: c.devise for c in s.scalars(select(Compte).where(
                 Compte.tenant_id == self.tenant_id, Compte.devise.is_not(None)))}
-            lettrees = select(LigneLettrage.ligne_id).where(
-                LigneLettrage.tenant_id == self.tenant_id,
-                LigneLettrage.deleted_at.is_(None))
             req = (select(LigneEcriture)
                    .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
                    .where(LigneEcriture.tenant_id == self.tenant_id,
@@ -273,7 +265,7 @@ class DevisesMixin:
                           Ecriture.statut == Ecriture.VALIDEE,
                           Ecriture.exercice_id == ex.id,
                           Ecriture.date_ecriture <= jour,
-                          LigneEcriture.id.not_in(lettrees)))
+                          self._non_lettree()))
             tiers: dict[tuple, list[Decimal]] = {}
             tresor: dict[tuple, list[Decimal]] = {}
             noms: dict[tuple, str | None] = {}
@@ -383,9 +375,6 @@ class DevisesMixin:
 
     def _a_reevaluer(self, s: Session, ex, jour: date) -> bool:
         """Reste-t-il des lignes en devise ouvertes à la date ?"""
-        lettrees = select(LigneLettrage.ligne_id).where(
-            LigneLettrage.tenant_id == self.tenant_id,
-            LigneLettrage.deleted_at.is_(None))
         return s.scalar(select(LigneEcriture.id)
                         .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
                         .where(LigneEcriture.tenant_id == self.tenant_id,
@@ -394,4 +383,4 @@ class DevisesMixin:
                                Ecriture.statut == Ecriture.VALIDEE,
                                Ecriture.exercice_id == ex.id,
                                Ecriture.date_ecriture <= jour,
-                               LigneEcriture.id.not_in(lettrees)).limit(1)) is not None
+                               self._non_lettree()).limit(1)) is not None

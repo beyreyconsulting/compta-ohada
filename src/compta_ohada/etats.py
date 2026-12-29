@@ -22,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .erreurs import EcritureInvalide, ExerciceIntrouvable
-from .modeles import Compte, Ecriture, Exercice, LigneEcriture, LigneLettrage, Taxe
+from .modeles import Compte, Ecriture, Exercice, LigneEcriture, Taxe
 from .noyau import Ligne, _date
 from .socle import ZERO
 
@@ -368,9 +368,6 @@ class EtatsMixin:
 
         def _t(s: Session) -> list[dict]:
             ex = self._exercice_pour(s, jour)
-            lettrees = select(LigneLettrage.ligne_id).where(
-                LigneLettrage.tenant_id == self.tenant_id,
-                LigneLettrage.deleted_at.is_(None))
             req = (select(LigneEcriture, Ecriture.date_ecriture)
                    .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
                    .where(LigneEcriture.tenant_id == self.tenant_id,
@@ -379,7 +376,7 @@ class EtatsMixin:
                           LigneEcriture.compte_numero.startswith(str(prefixe)),
                           Ecriture.statut == Ecriture.VALIDEE,
                           Ecriture.date_ecriture <= jour,
-                          LigneEcriture.id.not_in(lettrees))
+                          self._non_lettree())
                    .order_by(Ecriture.date_ecriture, LigneEcriture.id))
             par_tiers: dict = {}
             for lg, date_piece in s.execute(req):

@@ -38,7 +38,7 @@ from .noyau import Ligne, Noyau
 from .socle import Base, Montant, SyncMixin, metadata
 from .synchro import TABLES_SYNC, valider_ligne_entrante
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 
 class Comptabilite(EvenementsMixin, DevisesMixin, ImmobilisationsMixin,

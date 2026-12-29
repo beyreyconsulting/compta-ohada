@@ -1,5 +1,13 @@
 # Journal des versions
 
+## 0.3.1 — 2026-12-29
+
+- **Règlements bien plus rapides sur une grosse base.** Le temps ne grandit
+  plus avec le nombre d'écritures. Le noyau ne relit plus tous les lettrages,
+  toutes les lignes d'un compte ni toutes les écritures à chaque règlement,
+  avoir, annulation ou contre-passation. Mêmes lettrages, mêmes empreintes.
+- Aucune migration : les index existants suffisent, avec ou sans `ANALYZE`.
+
 ## 0.3.0 — 2026-10-21
 
 - `comptabiliser_avoir_client(AvoirClient)` : avoir sur vente — retour

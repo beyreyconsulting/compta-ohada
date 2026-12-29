@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from .erreurs import ErreurComptable, EcritureInvalide, ExerciceClos
 from .etats import CLASSES_GESTION
-from .modeles import Compte, Ecriture, Exercice, LigneEcriture, LigneLettrage
+from .modeles import Compte, Ecriture, Exercice, LigneEcriture
 from .noyau import Ligne, _date
 from .socle import ZERO, montant, utc_now
 
@@ -201,9 +201,6 @@ class ClotureMixin:
                     (ref, nom, devise, v, m_dev))
         # Échéance la plus ancienne encore ouverte, par tiers : la balance
         # âgée de N+1 garde la vraie ancienneté de la créance.
-        lettrees = select(LigneLettrage.ligne_id).where(
-            LigneLettrage.tenant_id == self.tenant_id,
-            LigneLettrage.deleted_at.is_(None))
         echeances = {(n, ref): ech for n, ref, ech in s.execute(
             select(LigneEcriture.compte_numero, LigneEcriture.tiers_ref,
                    func.min(func.coalesce(LigneEcriture.date_echeance,
@@ -215,7 +212,7 @@ class ClotureMixin:
                    Ecriture.exercice_id == ex.id,
                    LigneEcriture.compte_numero.in_(detailles),
                    LigneEcriture.debit > 0,
-                   LigneEcriture.id.not_in(lettrees))
+                   self._non_lettree())
             .group_by(LigneEcriture.compte_numero, LigneEcriture.tiers_ref))}
         a_nouveaux_ex = self._a_des_a_nouveaux(s, ex)
         lignes = []

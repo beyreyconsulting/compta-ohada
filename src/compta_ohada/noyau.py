@@ -24,7 +24,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable, Iterable
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -930,9 +930,31 @@ class Noyau:
         return None
 
     def _est_contrepassee(self, s: Session, ecriture_id: str) -> bool:
-        return s.scalar(select(func.count(Ecriture.id)).where(
+        # Presque toujours : aucune. L'index sur ``contrepasse_id`` y répond
+        # seul, à condition de ne demander QUE cette colonne : un filtre sur
+        # le tenant ou les tombstones fait relire tout le grand livre à SQLite.
+        if s.scalar(select(Ecriture.contrepasse_id).where(
+                Ecriture.contrepasse_id == ecriture_id).limit(1)
+                .execution_options(**INCLURE_SUPPRIMES)) is None:
+            return False
+        return self.tenant_id in s.scalars(select(Ecriture.tenant_id).where(
+            Ecriture.contrepasse_id == ecriture_id)).all()
+
+    def _ecritures_du_document(self, s: Session, document_id: str,
+                               types: tuple[str, ...]) -> list[Ecriture]:
+        """Écritures d'un document (``types``) et TOUTES celles qui s'y
+        rattachent (``document_lie``) ; l'appelant trie parmi ces dernières.
+
+        Deux requêtes, une par index : réunies par un OR, SQLite sans
+        statistiques relit toutes les écritures du tenant."""
+        propres = s.scalars(select(Ecriture).where(
             Ecriture.tenant_id == self.tenant_id,
-            Ecriture.contrepasse_id == ecriture_id)) > 0
+            Ecriture.source_type.in_(types),
+            Ecriture.source_id == document_id)).all()
+        liees = s.scalars(select(Ecriture).where(
+            Ecriture.tenant_id == self.tenant_id,
+            Ecriture.document_lie == document_id)).all()
+        return list({e.id: e for e in (*propres, *liees)}.values())
 
     def saisir(self, journal: str, date_ecriture, libelle: str, lignes, *,
                reference: str | None = None, valider: bool = True,
@@ -1234,15 +1256,13 @@ class Noyau:
         """Contre-passe TOUTES les écritures vivantes d'un document métier
         (ex. une vente annulée : facture ET règlement). Idempotent."""
         def _t(s: Session) -> list[dict]:
-            vivantes = [e for e in s.scalars(select(Ecriture).where(
-                Ecriture.tenant_id == self.tenant_id,
-                or_(and_(Ecriture.source_type == source_type,
-                         Ecriture.source_id == source_id),
-                    and_(Ecriture.source_type.startswith(f"{source_type}."),
-                         Ecriture.document_lie == source_id)),
-                Ecriture.statut == Ecriture.VALIDEE,
-                Ecriture.type_ecriture != Ecriture.CONTREPASSATION))
-                if not self._est_contrepassee(s, e.id)]
+            vivantes = [
+                e for e in self._ecritures_du_document(s, source_id, (source_type,))
+                if ((e.source_type == source_type and e.source_id == source_id)
+                    or (e.source_type or "").startswith(f"{source_type}."))
+                and e.statut == Ecriture.VALIDEE
+                and e.type_ecriture != Ecriture.CONTREPASSATION
+                and not self._est_contrepassee(s, e.id)]
             vivantes.sort(key=lambda e: (e.date_ecriture, e.valide_le or utc_now()),
                           reverse=True)
             return [self.contrepasser(e.id, date_ecriture=date_ecriture,
@@ -1268,9 +1288,11 @@ class Noyau:
         ids = list(dict.fromkeys(ligne_ids))
         if len(ids) < 2:
             raise LettrageInvalide("Un lettrage rapproche au moins deux lignes.")
-        lignes = list(s.scalars(select(LigneEcriture).where(
-            LigneEcriture.id.in_(ids),
-            LigneEcriture.tenant_id == self.tenant_id)))
+        # Tenant vérifié après : dans le WHERE, dès trois lignes, SQLite
+        # préfère son index aux identifiants et relit toutes les lignes.
+        lignes = [lg for lg in s.scalars(select(LigneEcriture).where(
+                      LigneEcriture.id.in_(ids)))
+                  if lg.tenant_id == self.tenant_id]
         if len(lignes) != len(ids):
             raise LettrageInvalide("Ligne(s) introuvable(s).")
         comptes = {lg.compte_numero for lg in lignes}
@@ -1331,23 +1353,59 @@ class Noyau:
         return select(Exercice.id).where(Exercice.tenant_id == self.tenant_id,
                                          Exercice.statut == Exercice.OUVERT)
 
+    def _non_lettree(self):
+        """Condition SQL : la ligne n'est dans aucun lettrage vivant.
+
+        NOT EXISTS corrélé, jamais ``NOT IN (tous les lettrages)`` : ce
+        dernier relit la table entière à chaque règlement."""
+        return ~select(LigneLettrage.id).where(
+            LigneLettrage.ligne_id == LigneEcriture.id,
+            LigneLettrage.tenant_id == self.tenant_id,
+            LigneLettrage.deleted_at.is_(None)).exists()
+
+    @staticmethod
+    def _du_tiers(compte: str, tiers_ref: str | None) -> tuple:
+        """Conditions SQL : lignes d'un compte et d'un tiers.
+
+        Entre l'index des comptes et celui des tiers, SQLite sans statistiques
+        choisit selon l'ordre de création des index, qui varie d'une base à
+        l'autre. ``coalesce`` retire le compte du choix : un client a quelques
+        lignes, le compte 4111 a toutes celles de l'établissement."""
+        if tiers_ref is None:
+            return (LigneEcriture.compte_numero == compte,
+                    LigneEcriture.tiers_ref.is_(None))
+        return (func.coalesce(LigneEcriture.compte_numero, "") == compte,
+                LigneEcriture.tiers_ref == tiers_ref)
+
+    def _lignes_du_document(self, s: Session, compte: str, tiers_ref: str | None,
+                            document_id: str, types: tuple[str, ...]
+                            ) -> list[tuple[LigneEcriture, Ecriture]]:
+        """Lignes ouvertes d'un compte et d'un tiers portées par un document
+        et ses règlements, avec leur écriture.
+
+        On part du document : chercher par compte ferait relire à SQLite
+        toutes les lignes du 4111 de l'établissement."""
+        ouverts = set(s.scalars(self._exercices_ouverts(s)))
+        ecritures = {e.id: e for e in self._ecritures_du_document(s, document_id, types)
+                     if e.source_type in types and e.statut == Ecriture.VALIDEE
+                     and e.exercice_id in ouverts}
+        return [(lg, ecritures[lg.ecriture_id]) for lg in s.scalars(
+                    select(LigneEcriture).where(
+                        LigneEcriture.ecriture_id.in_(list(ecritures)),
+                        self._non_lettree()))
+                if lg.tenant_id == self.tenant_id and lg.compte_numero == compte
+                and lg.tiers_ref == tiers_ref]
+
     def _lignes_ouvertes(self, s: Session, compte: str, tiers_ref: str | None
                          ) -> list[LigneEcriture]:
-        lettrees = select(LigneLettrage.ligne_id).where(
-            LigneLettrage.tenant_id == self.tenant_id,
-            LigneLettrage.deleted_at.is_(None))
         req = (select(LigneEcriture)
                .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
                .where(LigneEcriture.tenant_id == self.tenant_id,
-                      LigneEcriture.compte_numero == compte,
+                      *self._du_tiers(compte, tiers_ref),
                       Ecriture.statut == Ecriture.VALIDEE,
                       Ecriture.exercice_id.in_(self._exercices_ouverts(s)),
-                      LigneEcriture.id.not_in(lettrees))
+                      self._non_lettree())
                .order_by(Ecriture.date_ecriture, LigneEcriture.id))
-        if tiers_ref is None:
-            req = req.where(LigneEcriture.tiers_ref.is_(None))
-        else:
-            req = req.where(LigneEcriture.tiers_ref == tiers_ref)
         return list(s.scalars(req))
 
     def lignes_non_lettrees(self, compte: str, *, tiers_ref: str | None = None,
